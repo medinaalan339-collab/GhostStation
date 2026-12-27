@@ -1,9 +1,13 @@
-name: Build GhostStation v0.2 APK
+
+name: Build GhostStation Phantom v0.3
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -12,13 +16,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract source
-        run: unzip -o GhostStation-v0.2-source.zip
+      - name: Extract Phantom source
+        run: unzip -o GhostStation-v0.3-source.zip
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare offline engines
+        working-directory: GhostStation
+        run: |
+          bash scripts/prepare-runtime.sh
+          node scripts/test-ui.cjs
 
       - name: Install Android tools
         run: |
@@ -28,12 +42,37 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Configure permanent signing
+        env:
+          BUNDLE: ${{ secrets.GHOST_SIGNING_BUNDLE }}
+        run: |
+          if [[ -z "$BUNDLE" ]]; then
+            echo "Signing secret missing"
+            exit 1
+          fi
+          password="${BUNDLE%%:*}"
+          encoded="${BUNDLE#*:}"
+          echo "::add-mask::$password"
+          key="$RUNNER_TEMP/phantom.p12"
+          printf '%s' "$encoded" | base64 -d > "$key"
+          chmod 600 "$key"
+          keytool -list -keystore "$key" -storepass "$password" -storetype PKCS12 -alias ghoststation >/dev/null
+          printf 'GHOST_KEYSTORE=%s\nGHOST_KEY_PASSWORD=%s\n' "$key" "$password" >> "$GITHUB_ENV"
+
       - name: Build APK
         working-directory: GhostStation
         run: gradle assembleDebug
 
+      - name: Verify APK
+        run: |
+          APK=GhostStation/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK"
+          python3 GhostStation/scripts/check-apk.py "$APK"
+          mkdir -p artifact
+          cp "$APK" artifact/GhostStation-Phantom-v0.3.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: GhostStation-v0.2-APK
-          path: GhostStation/app/build/outputs/apk/debug/*.apk
+          name: GhostStation-Phantom-v0.3-APK
+          path: artifact/GhostStation-Phantom-v0.3.apk
           if-no-files-found: error
